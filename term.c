@@ -98,6 +98,9 @@ static int term_draw_cell(struct tsm_screen* screen, uint64_t id,
 	if (age && terminal->term->age && age <= terminal->term->age)
 		return 0;
 
+	if (!cwidth)
+		return 0;
+
 	if (terminal->background_valid) {
 		br = (terminal->background >> 16) & 0xFF;
 		bg = (terminal->background >> 8) & 0xFF;

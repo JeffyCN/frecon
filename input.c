@@ -210,6 +210,13 @@ static int input_special_key(struct input_key_event* ev)
 	    is_control_pressed(&input.kbd_state) &&
 	    !is_shift_pressed(&input.kbd_state) &&
 	    ev->value) {
+		const char *env = getenv("FRECON_VT_OFF");
+		int vt_off = env ? (unsigned)atoi(env) - 1 : term_num_terminals;
+		if (ev->code == KEY_F1 + vt_off) {
+			term_background(true);
+			term_set_current_to(NULL);
+			return 1;
+		}
 
 		if ((ev->code >= KEY_F1) && (ev->code < KEY_F1 + term_num_terminals)) {
 			term_switch_to(ev->code - KEY_F1);

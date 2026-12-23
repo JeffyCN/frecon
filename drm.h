@@ -19,7 +19,6 @@ typedef struct _drm_t {
 	drmModeRes* resources;
 	drmModePlaneResPtr plane_resources;
 	uint32_t console_connector_id;
-	bool console_connector_internal;
 	drmModeModeInfo console_mode_info;
 	uint32_t delayed_rmfb_fb_id;
 } drm_t;
@@ -29,8 +28,6 @@ void drm_set(drm_t* drm);
 void drm_close(void);
 drm_t* drm_addref(void);
 void drm_delref(drm_t* drm);
-int drm_dropmaster(drm_t* drm);
-int drm_setmaster(drm_t* drm);
 bool drm_rescan(void);
 bool drm_valid(drm_t* drm);
 int32_t drm_setmode(drm_t* drm, uint32_t fb_id);

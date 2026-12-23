@@ -738,7 +738,7 @@ void term_zoom(bool zoom_in)
 }
 
 /*
- * Put frecon in background. Give up DRM master.
+ * Put frecon in background.
  * onetry - if true, do not retry to notify Chrome multiple times. For use at
  * time when Chrome may be not around yet to receive the message.
  */
@@ -749,28 +749,17 @@ void term_background(bool onetry)
 		return;
 	in_background = true;
 
-        /* The terminal also needs to be deactivated so it doesn't consume key
-         * presses. */
+	/* The terminal also needs to be deactivated so it doesn't consume key
+	 * presses. */
 	if (term_is_active(terminal))
 		term_deactivate(terminal);
-
-	drm_dropmaster(NULL);
 }
 
 void term_foreground(void)
 {
-	int ret;
-
 	if (!in_background)
 		return;
 	in_background = false;
-
-	/* LOG(INFO, "TIMING: Console switch time start."); */ /* Keep around for timing it in the future. */
-
-	/* LOG(INFO, "TIMING: Console switch setmaster."); */
-	ret = drm_setmaster(NULL);
-	if (ret < 0)
-		LOG(ERROR, "Could not set master when switching to foreground %m.");
 
 	if (hotplug_occured) {
 		hotplug_occured = false;

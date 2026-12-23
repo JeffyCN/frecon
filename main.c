@@ -176,30 +176,6 @@ int main_loop(void)
 	return 0;
 }
 
-bool set_drm_master_relax(void)
-{
-	int fd;
-	int num_written;
-
-	/*
-	 * Setting drm_master_relax flag in kernel allows us to transfer DRM master
-	 * between Chrome and frecon.
-	 */
-	fd = open("/sys/kernel/debug/dri/drm_master_relax", O_WRONLY);
-	if (fd != -1) {
-		num_written = write(fd, "Y", 1);
-		close(fd);
-		if (num_written != 1) {
-			LOG(ERROR, "Unable to set drm_master_relax.");
-			return false;
-		}
-	} else {
-		LOG(ERROR, "Unable to open drm_master_relax.");
-		return false;
-	}
-	return true;
-}
-
 int main(int argc, char* argv[])
 {
 	int ret;
@@ -308,12 +284,9 @@ int main(int argc, char* argv[])
 		daemon_exit_code(EXIT_SUCCESS);
 
 	if (command_flags.daemon) {
-		if (command_flags.enable_vts)
-			set_drm_master_relax();
 		term_background(true);
 	} else {
 		/* Create and switch to first term in interactve mode. */
-		set_drm_master_relax();
 		term_switch_to(1);
 	}
 

@@ -324,7 +324,6 @@ static bool find_main_monitor(drm_t* drm)
 		return false;
 
 	drm->console_connector_id = main_monitor_connector->connector_id;
-	drm->console_connector_internal = drm_is_internal(main_monitor_connector->connector_type);
 
 	tile_property_t tile_property = drm_get_tile_property(drm);
 
@@ -412,141 +411,72 @@ static bool drm_equal(drm_t* l, drm_t* r)
 	return true;
 }
 
-static int drm_score(drm_t* drm)
-{
-	drmVersionPtr version;
-	int score = 0;
-
-	if (!drm)
-		return -1000000000;
-
-	if (!drm->console_connector_id)
-		return -1000000000;
-
-	if (drm->console_connector_internal)
-		score++;
-
-	version = drmGetVersion(drm->fd);
-	if (version) {
-		/* We would rather use any driver besides UDL. */
-		if (strcmp("udl", version->name) == 0)
-			score--;
-		if (strcmp("evdi", version->name) == 0)
-			score--;
-		/* VGEM should be ignored because it has no displays, but lets make sure. */
-		if (strcmp("vgem", version->name) == 0)
-			score -= 1000000;
-		drmFreeVersion(version);
-	}
-	return score;
-}
-
 /*
- * Scan and find best DRM object to display frecon on.
- * This object should be created with DRM master, and we will keep master till
- * first mode set or explicit drop master.
+ * Find DRM object to display frecon on.
  */
 drm_t* drm_scan(void)
 {
-	unsigned i;
-	char* dev_name;
 	int ret;
-	drm_t *best_drm = NULL;
+	uint64_t atomic = 0;
+	drmVersionPtr version;
+	drm_t* drm = calloc(1, sizeof(drm_t));
 
-	for (i = 0; i < DRM_MAX_MINOR; i++) {
-		uint64_t atomic = 0;
-		drm_t* drm = calloc(1, sizeof(drm_t));
+	if (!drm)
+		return NULL;
 
-		if (!drm) {
-			LOG(ERROR, "drm_t calloc failed.");
-			return NULL;
-		}
-
-try_open_again:
-		ret = asprintf(&dev_name, DRM_DEV_NAME, DRM_DIR_NAME, i);
-		if (ret < 0) {
-			LOG(INFO, "asprintf for card%d failed with %d.", i, ret);
-			drm_fini(drm);
-			continue;
-		}
-		drm->fd = open(dev_name, O_RDWR | O_CLOEXEC, 0);
-		free(dev_name);
+	drm->fd = drmOpen("rockchip", NULL);
+	if (drm->fd < 0) {
+		drm->fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
 		if (drm->fd < 0) {
 			drm_fini(drm);
-			continue;
-		}
-		/* if we have master this should succeed */
-		ret = drmSetMaster(drm->fd);
-		if (ret != 0) {
-			LOG(INFO, "drmSetMaster for card%d failed with %d. Retrying.", i, ret);
-			drmClose(drm->fd);
-			drm->fd = -1;
-			usleep(100*1000);
-			goto try_open_again;
-		}
-
-		/* Set universal planes cap if possible. Ignore any errors. */
-		drmSetClientCap(drm->fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
-
-		ret = drmGetCap(drm->fd, DRM_CLIENT_CAP_ATOMIC, &atomic);
-		if (!ret && atomic) {
-			ret = drmSetClientCap(drm->fd, DRM_CLIENT_CAP_ATOMIC, 1);
-			if (ret < 0)
-				LOG(ERROR, "Failed to set atomic cap.");
-		}
-
-		drm->resources = drmModeGetResources(drm->fd);
-		if (!drm->resources) {
-			LOG(INFO, "drmModeGetResources failed for card%d", i);
-			drm_fini(drm);
-			continue;
-		}
-
-		/* Expect at least one crtc so we do not try to run on VGEM. */
-		if (drm->resources->count_crtcs == 0 || drm->resources->count_connectors == 0) {
-			LOG(INFO, "card%d did not have at least one CRTC & connector.", i);
-			drm_fini(drm);
-			continue;
-		}
-
-		drm->plane_resources = drmModeGetPlaneResources(drm->fd);
-
-		if (!find_main_monitor(drm)) {
-			LOG(INFO, "could not find the main monitor for card%d.", i);
-			drm_fini(drm);
-			continue;
-		}
-
-		drm->refcount = 1;
-
-		if (drm_score(drm) > drm_score(best_drm)) {
-			LOG(INFO, "Setting card%d as the best drm.", i);
-			drm_fini(best_drm);
-			best_drm = drm;
-		} else {
-			LOG(INFO, "Not using card%d as the best drm", i);
-			drm_fini(drm);
+			return NULL;
 		}
 	}
 
-	if (best_drm) {
-		drmVersionPtr version;
-		version = drmGetVersion(best_drm->fd);
-		if (version) {
-			LOG(INFO,
-			    "Frecon using drm driver %s, version %d.%d, date(%s), desc(%s)",
-			    version->name,
-			    version->version_major,
-			    version->version_minor,
-			    version->date,
-			    version->desc);
-			drmFreeVersion(version);
-		}
-	} else {
-		LOG(WARNING, "No suitable drm driver found.");
+	/* Set universal planes cap if possible. Ignore any errors. */
+	drmSetClientCap(drm->fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
+
+	ret = drmGetCap(drm->fd, DRM_CLIENT_CAP_ATOMIC, &atomic);
+	if (!ret && atomic) {
+		ret = drmSetClientCap(drm->fd, DRM_CLIENT_CAP_ATOMIC, 1);
+		if (ret < 0)
+			LOG(ERROR, "Failed to set atomic cap.");
 	}
 
-	return best_drm;
+	drm->resources = drmModeGetResources(drm->fd);
+	if (!drm->resources) {
+		drm_fini(drm);
+		return NULL;
+	}
+
+	/* Expect at least one crtc so we do not try to run on VGEM. */
+	if (drm->resources->count_crtcs == 0 || drm->resources->count_connectors == 0) {
+		drm_fini(drm);
+		return NULL;
+	}
+
+	drm->plane_resources = drmModeGetPlaneResources(drm->fd);
+
+	if (!find_main_monitor(drm)) {
+		drm_fini(drm);
+		return NULL;
+	}
+
+	drm->refcount = 1;
+
+	version = drmGetVersion(drm->fd);
+	if (version) {
+		LOG(INFO,
+		    "Frecon using drm driver %s, version %d.%d, date(%s), desc(%s)",
+		    version->name,
+		    version->version_major,
+		    version->version_minor,
+		    version->date,
+		    version->desc);
+		drmFreeVersion(version);
+	}
+
+	return drm;
 }
 
 void drm_set(drm_t* drm_)
@@ -592,32 +522,6 @@ drm_t* drm_addref(void)
 	return NULL;
 }
 
-int drm_dropmaster(drm_t* drm)
-{
-	int ret = 0;
-
-	if (!drm)
-		drm = g_drm;
-	if (drm)
-		ret = drmDropMaster(drm->fd);
-
-	LOG(INFO, "drm_dropmaster: %d", ret);
-	return ret;
-}
-
-int drm_setmaster(drm_t* drm)
-{
-	int ret = 0;
-
-	if (!drm)
-		drm = g_drm;
-	if (drm)
-		ret = drmSetMaster(drm->fd);
-
-	LOG(INFO, "drm_setmaster: %d", ret);
-	return ret;
-}
-
 /*
  * Returns true if connector/crtc/driver have changed and framebuffer object have to be re-created.
  */
@@ -625,14 +529,10 @@ bool drm_rescan(void)
 {
 	drm_t* ndrm;
 
-	/* In case we had master, drop master so the newly created object could have it. */
-	drm_dropmaster(g_drm);
 	ndrm = drm_scan();
 	if (ndrm) {
 		if (drm_equal(ndrm, g_drm)) {
 			drm_fini(ndrm);
-			/* Regain master we dropped. */
-			drm_setmaster(g_drm);
 		} else {
 			drm_delref(g_drm);
 			g_drm = ndrm;

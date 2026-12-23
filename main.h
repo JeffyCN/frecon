@@ -12,7 +12,6 @@
 #define FRECON_HI_RES_FILE FRECON_RUN_DIR "/hi_res"
 
 int main_process_events(uint32_t usec);
-bool set_drm_master_relax(void);
 
 typedef struct {
 	bool    daemon;

@@ -48,8 +48,7 @@ struct _terminal_t {
 	char** exec;
 };
 
-#ifdef USE_GETTY
-static char* interactive_cmd_line[] =
+static char* interactive_cmd_getty[] =
 {
 	"/sbin/getty",
 	"-",
@@ -57,14 +56,20 @@ static char* interactive_cmd_line[] =
 	"xterm",
 	NULL
 };
-#else
-static char* interactive_cmd_line[] =
+
+static __attribute__((unused)) char* interactive_cmd_bash[] =
+{
+	"/bin/bash",
+	"-il",
+	NULL
+};
+
+static __attribute__((unused)) char* interactive_cmd_sh[] =
 {
 	"/bin/sh",
 	"-il",
 	NULL
 };
-#endif
 
 static bool in_background = true;
 static bool hotplug_occured = false;
@@ -321,10 +326,25 @@ terminal_t* term_init(unsigned vt, int pts_fd)
 		return NULL;
 	}
 
-	if (interactive)
-		new_terminal->exec = interactive_cmd_line;
-	else
+	if (interactive) {
+		const char *env = getenv("FRECON_SHELL");
+		if (env) {
+			if (!strcmp(env, "getty"))
+				new_terminal->exec = interactive_cmd_getty;
+			else if (!strcmp(env, "bash"))
+				new_terminal->exec = interactive_cmd_bash;
+			else
+				new_terminal->exec = interactive_cmd_sh;
+		} else {
+#ifdef USE_GETTY
+			new_terminal->exec = interactive_cmd_getty;
+#else
+			new_terminal->exec = interactive_cmd_sh;
+#endif
+		}
+	} else {
 		new_terminal->exec = NULL;
+	}
 
 	status = tsm_screen_new(&new_terminal->term->screen,
 			log_tsm, new_terminal->term);

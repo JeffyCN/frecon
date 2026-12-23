@@ -183,6 +183,12 @@ int main(int argc, char* argv[])
 	unsigned vt;
 	drm_t* drm;
 
+	if (getenv("FRECON_VTS"))
+		command_flags.enable_vts = true;
+
+	if (getenv("FRECON_VT1"))
+		command_flags.enable_vt1 = true;
+
 	fix_stdio();
 
 	optind = 1;

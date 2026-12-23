@@ -66,7 +66,7 @@ static char* interactive_cmd_line[] =
 };
 #endif
 
-static bool in_background = false;
+static bool in_background = true;
 static bool hotplug_occured = false;
 
 
@@ -762,6 +762,9 @@ void term_background(bool onetry)
 	 * presses. */
 	if (term_is_active(terminal))
 		term_deactivate(terminal);
+
+	if (system("/etc/frecon/term-switch off") < 0)
+		LOG(DEBUG, "Failed to exec hook script.");
 }
 
 void term_foreground(void)
@@ -769,6 +772,9 @@ void term_foreground(void)
 	if (!in_background)
 		return;
 	in_background = false;
+
+	if (system("/etc/frecon/term-switch on") < 0)
+		LOG(DEBUG, "Failed to exec hook script.");
 
 	if (hotplug_occured) {
 		hotplug_occured = false;

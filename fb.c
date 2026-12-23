@@ -107,6 +107,7 @@ unref_drm:
 int fb_buffer_init(fb_t* fb)
 {
 	int32_t width, height, pitch = 0;
+	const char *buf;
 	int r;
 
 	/* reuse the buffer_properties if it was set before */
@@ -140,6 +141,31 @@ int fb_buffer_init(fb_t* fb)
 	fb->buffer_properties.width = width;
 	fb->buffer_properties.height = height;
 	fb->buffer_properties.pitch = pitch;
+
+	buf = getenv("FRECON_FB_ROTATE");
+	if (buf) {
+		switch (atoi(buf)) {
+		case 90:
+			fb->buffer_properties.rotation = DRM_MODE_ROTATE_90;
+			break;
+		case 180:
+			fb->buffer_properties.rotation = DRM_MODE_ROTATE_180;
+			break;
+		case 270:
+			fb->buffer_properties.rotation = DRM_MODE_ROTATE_270;
+			break;
+		default:
+			fb->buffer_properties.rotation = DRM_MODE_ROTATE_0;
+			break;
+		}
+	}
+
+	buf = getenv("FRECON_FB_SCALE");
+	if (buf) {
+		fb->buffer_properties.scaling = atoi(buf);
+		if (fb->buffer_properties.scaling < 1)
+			fb->buffer_properties.scaling = 1;
+	}
 
 	return 0;
 }

@@ -727,7 +727,7 @@ void term_clear(terminal_t* terminal)
 void term_zoom(bool zoom_in)
 {
 	int scaling = font_get_scaling();
-	if (zoom_in && scaling < 4)
+	if (zoom_in)
 		scaling++;
 	else if (!zoom_in && scaling > 1)
 		scaling--;

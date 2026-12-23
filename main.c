@@ -181,7 +181,6 @@ int main(int argc, char* argv[])
 	int ret;
 	int c;
 	unsigned vt;
-	drm_t* drm;
 
 	if (getenv("FRECON_VTS"))
 		command_flags.enable_vts = true;
@@ -273,7 +272,7 @@ int main(int argc, char* argv[])
 		return EXIT_FAILURE;
 	}
 
-	drm_set(drm = drm_scan());
+	drm_init();
 
 	if (command_flags.pre_create_vts) {
 		for (unsigned vt = 1;

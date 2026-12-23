@@ -16,71 +16,51 @@
 #include <unistd.h>
 
 #include "drm.h"
-#include "input.h"
 #include "util.h"
 
 static drm_t* g_drm = NULL;
-
-static int32_t crtc_planes_num(drm_t* drm, int32_t crtc_index)
+drm_t *drm_get()
 {
-	drmModePlanePtr plane;
-	int32_t planes_num = 0;
-	drmModePlaneResPtr plane_resources = drmModeGetPlaneResources(drm->fd);
-
-	if (!plane_resources)
-		return 1; /* Just pretend there is one plane. */
-
-	for (uint32_t p = 0; p < plane_resources->count_planes; p++) {
-		plane = drmModeGetPlane(drm->fd, plane_resources->planes[p]);
-
-		if (plane->possible_crtcs & (1 << crtc_index))
-			planes_num++;
-
-		drmModeFreePlane(plane);
-	}
-	drmModeFreePlaneResources(plane_resources);
-	return planes_num;
+	return g_drm;
 }
 
-static bool get_connector_path(drm_t* drm, uint32_t connector_id, uint32_t* ret_encoder_id, uint32_t* ret_crtc_id)
+/* Get current CRTC for given connector_id. */
+static bool get_crtc_for_connector(drm_t* drm, uint32_t connector_id, uint32_t* ret_crtc_id)
 {
 	drmModeConnector* connector = drmModeGetConnector(drm->fd, connector_id);
 	drmModeEncoder* encoder;
+	uint32_t crtc_id = 0;
 
 	if (!connector)
 		return false; /* Error. */
 
-	if (ret_encoder_id)
-		*ret_encoder_id = connector->encoder_id;
 	if (!connector->encoder_id) {
 		drmModeFreeConnector(connector);
-		if (ret_crtc_id)
-			*ret_crtc_id = 0;
-		return true; /* Not connected. */
+		goto out; /* Not connected. */
 	}
 
 	encoder = drmModeGetEncoder(drm->fd, connector->encoder_id);
 	if (!encoder) {
-		if (ret_crtc_id)
-			*ret_crtc_id = 0;
 		drmModeFreeConnector(connector);
-		return false; /* Error. */
+		goto out; /* Error. */
 	}
 
-	if (ret_crtc_id)
-		*ret_crtc_id = encoder->crtc_id;
+	crtc_id = encoder->crtc_id;
 
 	drmModeFreeEncoder(encoder);
 	drmModeFreeConnector(connector);
-	return true; /* Connected. */
+out:
+	if (ret_crtc_id)
+		*ret_crtc_id = crtc_id;
+
+	return !!crtc_id; /* Connected. */
 }
 
-/* Find CRTC with most planes for given connector_id. */
+/* Find CRTC for given connector_id. */
 static bool find_crtc_for_connector(drm_t* drm, uint32_t connector_id, uint32_t* ret_crtc_id)
 {
 	int enc;
 	int32_t crtc_id = -1;
-	int32_t max_crtc_planes = -1;
 	drmModeConnector* connector = drmModeGetConnector(drm->fd, connector_id);
 
 	if (!connector)
@@ -92,16 +72,10 @@ static bool find_crtc_for_connector(drm_t* drm, uint32_t connector_id, uint32_t*
 
 		if (encoder) {
 			for (crtc = 0; crtc < drm->resources->count_crtcs; crtc++) {
-				int32_t crtc_planes;
-
 				if (!(encoder->possible_crtcs & (1 << crtc)))
 					continue;
 
-				crtc_planes = crtc_planes_num(drm, crtc);
-				if (max_crtc_planes < crtc_planes) {
-					crtc_id = drm->resources->crtcs[crtc];
-					max_crtc_planes = crtc_planes;
-				}
+				crtc_id = drm->resources->crtcs[crtc];
 			}
 
 			drmModeFreeEncoder(encoder);
@@ -150,36 +124,6 @@ static int drm_is_primary_plane(drm_t* drm, uint32_t plane_id)
 	return ret;
 }
 
-/* Disable all planes except for primary on crtc we use. */
-static void drm_disable_non_primary_planes(drm_t* drm, uint32_t console_crtc_id)
-{
-	int ret;
-
-	if (!drm->plane_resources)
-		return;
-
-	for (uint32_t p = 0; p < drm->plane_resources->count_planes; p++) {
-		drmModePlanePtr plane;
-		plane = drmModeGetPlane(drm->fd,
-					drm->plane_resources->planes[p]);
-		if (plane) {
-			int primary = drm_is_primary_plane(drm, plane->plane_id);
-			if (!(plane->crtc_id == console_crtc_id && primary != 0)) {
-				ret = drmModeSetPlane(drm->fd, plane->plane_id, plane->crtc_id,
-						      0, 0,
-						      0, 0,
-						      0, 0,
-						      0, 0,
-						      0, 0);
-				if (ret) {
-					LOG(WARNING, "Unable to disable plane:%d %m", plane->plane_id);
-				}
-			}
-			drmModeFreePlane(plane);
-		}
-	}
-}
-
 static bool drm_is_internal(unsigned type)
 {
 	unsigned t;
@@ -216,205 +160,330 @@ static drmModeConnector* find_first_connected_connector(drm_t* drm, bool interna
 	return NULL;
 }
 
-typedef struct {
-	uint16_t tile_width;
-	uint16_t tile_height;
-} tile_property_t;
-
-static tile_property_t drm_get_tile_property(drm_t* drm)
+static uint32_t find_main_monitor(drm_t* drm)
 {
-	tile_property_t tile_property = {.tile_width = 0, .tile_height = 0};
-	drmModeConnector *console_connector;
-	console_connector = drmModeGetConnector(drm->fd, drm->console_connector_id);
-
-	if (!console_connector)
-		return tile_property;
-
-	for (int i = 0; i < console_connector->count_props; i++) {
-		drmModePropertyPtr prop;
-		drmModePropertyBlobPtr blob_ptr;
-		prop = drmModeGetProperty(drm->fd, console_connector->props[i]);
-		if (!prop)
-			continue;
-
-		if (strcmp(prop->name, "TILE") != 0) {
-			drmModeFreeProperty(prop);
-			continue;
-		}
-
-		blob_ptr = drmModeGetPropertyBlob(drm->fd,
-											console_connector->prop_values[i]);
-		if (!blob_ptr) {
-			drmModeFreeProperty(prop);
-			continue;
-		}
-
-		if (blob_ptr->length == 0) {
-			drmModeFreePropertyBlob(blob_ptr);
-			drmModeFreeProperty(prop);
-			continue;
-		}
-
-		char tile_str[blob_ptr->length];
-		memcpy(tile_str, blob_ptr->data, blob_ptr->length);
-
-		// Tile property blob is encoded as:
-		// "group_id:tile_is_single_monitor:num_h_tile:num_v_tile:tile_h_loc:
-		// tile_v_loc:tile_h_size:tile_v_size"
-		char *token = strtok(tile_str, ":");
-		int index = 0;
-		while (token || index < 8) {
-			// tile_h_size
-			if (index == 6) {
-				tile_property.tile_width = strtoul(token, NULL, 10);
-			}
-			// tile_v_size
-			else if (index == 7) {
-				tile_property.tile_height = strtoul(token, NULL, 10);
-			}
-			token = strtok(NULL, ":");
-			++index;
-		}
-
-		drmModeFreePropertyBlob(blob_ptr);
-		drmModeFreeProperty(prop);
-		break;
-	}
-
-	drmModeFreeConnector(console_connector);
-
-	return tile_property;
-}
-
-static bool is_tile_mode(drmModeModeInfoPtr mode, tile_property_t tile_property)
-{
-	return mode->hdisplay == tile_property.tile_width &&
-		   mode->vdisplay == tile_property.tile_height;
-}
-
-static bool find_main_monitor(drm_t* drm)
-{
-	int modes;
-	uint32_t console_crtc_id = 0;
-	int lid_state = input_check_lid_state();
-	drmModeConnector* main_monitor_connector = NULL;
-
-	drm->console_connector_id = 0;
+	drmModeConnector* connector;
+	uint32_t connector_id = 0;
 
 	/*
 	 * Find the LVDS/eDP/DSI connectors. Those are the main screens.
 	 */
-	if (lid_state <= 0)
-		main_monitor_connector = find_first_connected_connector(drm, true, false);
+	connector = find_first_connected_connector(drm, true, false);
 
 	/*
 	 * Now try external connectors.
 	 */
-	if (!main_monitor_connector)
-		main_monitor_connector =
-				find_first_connected_connector(drm, false, true);
+	if (!connector)
+		connector = find_first_connected_connector(drm, false, true);
 
 	/*
 	 * If we still didn't find a connector, give up and return.
 	 */
-	if (!main_monitor_connector)
+	if (!connector)
+		return 0;
+
+	if (connector->count_modes)
+		connector_id = connector->connector_id;
+
+	drmModeFreeConnector(connector);
+	return connector_id;
+}
+
+static bool drm_is_connected(drm_t* drm, uint32_t connector_id)
+{
+	drmModeConnector* connector = drmModeGetConnector(drm->fd, connector_id);
+	if (!connector)
 		return false;
 
-	if (!main_monitor_connector->count_modes)
+	if (connector->connection == DRM_MODE_CONNECTED) {
+		drmModeFreeConnector(connector);
+		return true;
+	}
+	drmModeFreeConnector(connector);
+	return false;
+}
+
+/* based on weston-13: libweston/backend-drm/drm.c */
+static const char *const connector_type_names[] = {
+	[DRM_MODE_CONNECTOR_Unknown]     = "Unknown",
+	[DRM_MODE_CONNECTOR_VGA]         = "VGA",
+	[DRM_MODE_CONNECTOR_DVII]        = "DVI-I",
+	[DRM_MODE_CONNECTOR_DVID]        = "DVI-D",
+	[DRM_MODE_CONNECTOR_DVIA]        = "DVI-A",
+	[DRM_MODE_CONNECTOR_Composite]   = "Composite",
+	[DRM_MODE_CONNECTOR_SVIDEO]      = "SVIDEO",
+	[DRM_MODE_CONNECTOR_LVDS]        = "LVDS",
+	[DRM_MODE_CONNECTOR_Component]   = "Component",
+	[DRM_MODE_CONNECTOR_9PinDIN]     = "DIN",
+	[DRM_MODE_CONNECTOR_DisplayPort] = "DP",
+	[DRM_MODE_CONNECTOR_HDMIA]       = "HDMI-A",
+	[DRM_MODE_CONNECTOR_HDMIB]       = "HDMI-B",
+	[DRM_MODE_CONNECTOR_TV]          = "TV",
+	[DRM_MODE_CONNECTOR_eDP]         = "eDP",
+	[DRM_MODE_CONNECTOR_VIRTUAL]     = "Virtual",
+	[DRM_MODE_CONNECTOR_DSI]         = "DSI",
+	[DRM_MODE_CONNECTOR_DPI]         = "DPI",
+};
+
+static char *drm_make_name(drm_t *drm, uint32_t connector_id)
+{
+	drmModeConnector *connector;
+	char *name;
+	const char *type_name = NULL;
+	int ret;
+
+	connector = drmModeGetConnector(drm->fd, connector_id);
+	if (!connector)
+		return NULL;
+
+	if (connector->connector_type < ARRAY_SIZE(connector_type_names))
+		type_name = connector_type_names[connector->connector_type];
+
+	if (!type_name)
+		type_name = "UNNAMED";
+
+	ret = asprintf(&name, "%s-%d", type_name, connector->connector_type_id);
+	if (ret < 0)
+		name = NULL;
+
+	drmModeFreeConnector(connector);
+	return name;
+}
+
+static bool drm_get_mode(drm_t* drm, drm_output_t *output)
+{
+	drmModeConnector *connector;
+	drmModeModeInfo *preferred = NULL, *mode;
+	int i;
+
+	connector = drmModeGetConnector(drm->fd, output->connector_id);
+	if (!connector)
 		return false;
 
-	drm->console_connector_id = main_monitor_connector->connector_id;
+	if (connector->connection != DRM_MODE_CONNECTED ||
+	    !connector->count_modes)
+		goto err;
 
-	tile_property_t tile_property = drm_get_tile_property(drm);
+	for (i = 0; i < connector->count_modes; i++) {
+		mode = &connector->modes[i];
 
-	for (modes = 0; modes < main_monitor_connector->count_modes; modes++) {
-		if (main_monitor_connector->modes[modes].type &
-				DRM_MODE_TYPE_PREFERRED &&
-			!is_tile_mode(&main_monitor_connector->modes[modes], tile_property)) {
-			drm->console_mode_info = main_monitor_connector->modes[modes];
+		if (!preferred && mode->type & DRM_MODE_TYPE_PREFERRED)
+			preferred = mode;
+
+		if (mode->hdisplay == output->preferred_width &&
+		    mode->vdisplay == output->preferred_height) {
+			preferred = mode;
 			break;
 		}
 	}
 
-	// If there was no non-tiled preferred mode use the first non-tiled one
-	// from the list.
-	if (modes == main_monitor_connector->count_modes) {
-		for (modes = 0; modes < main_monitor_connector->count_modes; modes++) {
-			if (!is_tile_mode(&main_monitor_connector->modes[modes], tile_property)) {
-				drm->console_mode_info = main_monitor_connector->modes[modes];
-				break;
-			}
+	if (preferred)
+		output->mode = *preferred;
+	else
+		output->mode = connector->modes[connector->count_modes - 1];
+
+	drmModeFreeConnector(connector);
+	return true;
+err:
+	drmModeFreeConnector(connector);
+	return false;
+}
+
+static bool drm_remove_output(drm_t* drm, uint32_t connector_id)
+{
+	if (!connector_id)
+		return false;
+
+	drm_for_each_output(drm, output) {
+		if (output->connector_id != connector_id)
+			continue;
+
+		LOG(INFO, "Removing output(%s)", output->name);
+
+		drmModeSetCrtc(drm->fd, output->crtc_id, -1, 0, 0,
+			       NULL, -1, NULL);
+
+		free(output->name);
+
+		/* Hacky way to remove entry */
+		do {
+			memcpy(output, output + 1, sizeof(*output));
+			output ++;
+		} while (output->connector_id);
+
+		drm->count_outputs --;
+		return true;
+	}
+
+	return false;
+}
+
+static bool drm_add_output(drm_t* drm, uint32_t connector_id)
+{
+	drmModePlaneResPtr pres;
+	drm_output_t *output;
+	uint32_t crtc_pipe = 0, count_primaries = 0;
+	const char *env;
+	int i;
+
+	if (!connector_id)
+		return false;
+
+	drm_remove_output(drm, connector_id);
+
+	if (drm->count_outputs >= MAX_OUTPUTS)
+		return false;
+
+	if (!drm_is_connected(drm, connector_id))
+		return false;
+
+	output = &drm->outputs[drm->count_outputs];
+	output->connector_id = connector_id;
+
+	output->name = drm_make_name(drm, connector_id);
+	if (!output->name)
+		goto err;
+
+	if (!drm_get_mode(drm, output))
+		goto err;
+
+	if (!get_crtc_for_connector(drm, connector_id, &output->crtc_id) &&
+	    !find_crtc_for_connector(drm, connector_id, &output->crtc_id))
+		goto err;
+
+	for (i = 0; i < drm->resources->count_crtcs; i++) {
+		if (drm->resources->crtcs[i] == output->crtc_id) {
+			crtc_pipe = i;
+			break;
 		}
 	}
 
-	// If all modes are tiled use the first one
-	if (modes == main_monitor_connector->count_modes)
-		drm->console_mode_info = main_monitor_connector->modes[0];
+	pres = drmModeGetPlaneResources(drm->fd);
+	if (!pres)
+		goto err;
 
-	drmModeFreeConnector(main_monitor_connector);
+	for (i = 0; i < (int)pres->count_planes; i++) {
+		drmModePlanePtr plane;
 
-	get_connector_path(drm, drm->console_connector_id, NULL, &console_crtc_id);
+		if (!drm_is_primary_plane(drm, pres->planes[i]))
+			continue;
 
-	if (!console_crtc_id)
-		/* No existing path, find one. */
-		find_crtc_for_connector(drm, drm->console_connector_id, &console_crtc_id);
+		count_primaries ++;
 
-	if (!console_crtc_id)
-		/* Cannot find CRTC for connector. We will not be able to use it. */
-		return false;
+		if ((count_primaries - 1) != crtc_pipe)
+			continue;
+
+		plane = drmModeGetPlane(drm->fd, pres->planes[i]);
+		if (plane) {
+			if (plane->possible_crtcs & 1 << crtc_pipe)
+				output->plane_id = plane->plane_id;
+			drmModeFreePlane(plane);
+		}
+		break;
+	}
+
+	drmModeFreePlaneResources(pres);
+
+	if (!output->plane_id)
+		goto err;
+
+	/* For example: FRECON_OUTPUT_CONFIG="fit:0,DSI-1=stretch:90:1920x1080" */
+	if ((env = getenv("FRECON_OUTPUT_CONFIG"))) {
+		char fill[64] = "\0";
+		int rotation = 0;
+
+		if (strstr(env, output->name))
+			env = strstr(env, output->name) +
+				strlen(output->name) + 1;
+
+		output->preferred_width = output->preferred_height = 0;
+		sscanf(env, "%[a-z]", fill);
+		sscanf(env, "%*[^0-9,]%d", &rotation);
+		sscanf(env, "%*[^0-9,]%*d:%dx%d",
+		       &output->preferred_width, &output->preferred_height);
+
+		if (!strcmp(fill, "fit"))
+			output->fill = DRM_FILL_FIT;
+		else if (!strcmp(fill, "stretch"))
+			output->fill = DRM_FILL_STRETCH;
+		else if (!strcmp(fill, "none"))
+			output->fill = DRM_FILL_NONE;
+
+		if (rotation == 90)
+			output->rotation = DRM_ROTATION_90;
+		else if (rotation == 180)
+			output->rotation = DRM_ROTATION_180;
+		else if (rotation == 270)
+			output->rotation = DRM_ROTATION_270;
+		else
+			output->rotation = DRM_ROTATION_0;
+	} else if ((env = getenv("FRECON_FB_ROTATE"))) {
+		int rotation = atoi(env);
+
+		if (rotation == 90)
+			output->rotation = DRM_ROTATION_90;
+		else if (rotation == 180)
+			output->rotation = DRM_ROTATION_180;
+		else if (rotation == 270)
+			output->rotation = DRM_ROTATION_270;
+		else
+			output->rotation = DRM_ROTATION_0;
+	}
+
+	drm->count_outputs ++;
+
+	LOG(INFO, "Added output(%s): fill=%s, rotate=%d, %dx%d", output->name,
+	    (output->fill == DRM_FILL_FIT) ? "fit" :
+	    (output->fill == DRM_FILL_STRETCH ? "stretch" : "none"),
+	    output->rotation * 90,
+	    output->preferred_width, output->preferred_height);
 
 	return true;
-}
+err:
+	if (output->name)
+		free(output->name);
 
-static void drm_clear_rmfb(drm_t* drm)
-{
-	if (drm->delayed_rmfb_fb_id) {
-		drmModeRmFB(drm->fd, drm->delayed_rmfb_fb_id);
-		drm->delayed_rmfb_fb_id = 0;
-	}
+	memset(output, 0, sizeof(*output));
+	return false;
 }
 
 static void drm_fini(drm_t* drm)
 {
+	drm_output_t *output;
+
 	if (!drm)
 		return;
 
-	if (drm->fd >= 0) {
-		drm_clear_rmfb(drm);
-
-		if (drm->plane_resources) {
-			drmModeFreePlaneResources(drm->plane_resources);
-			drm->plane_resources = NULL;
-		}
-
-		if (drm->resources) {
-			drmModeFreeResources(drm->resources);
-			drm->resources = NULL;
-		}
-
-		drmClose(drm->fd);
-		drm->fd = -1;
+	if (drm->fd < 0) {
+		free(drm);
+		return;
 	}
+
+	output = &drm->outputs[0];
+	while (output->connector_id)
+		drm_remove_output(drm, output->connector_id);
+
+	if (drm->resources)
+		drmModeFreeResources(drm->resources);
+
+	drmClose(drm->fd);
 
 	free(drm);
 }
 
-static bool drm_equal(drm_t* l, drm_t* r)
+void drm_close(void)
 {
-	if (!l && !r)
-		return true;
-	if ((!l && r) || (l && !r))
-		return false;
+	if (!g_drm)
+		return;
 
-	if (l->console_connector_id != r->console_connector_id)
-		return false;
-	return true;
+	drm_fini(g_drm);
+	g_drm = NULL;
 }
 
 /*
  * Find DRM object to display frecon on.
  */
-drm_t* drm_scan(void)
+static drm_t* drm_scan(void)
 {
 	int ret;
 	uint64_t atomic = 0;
@@ -455,15 +524,6 @@ drm_t* drm_scan(void)
 		return NULL;
 	}
 
-	drm->plane_resources = drmModeGetPlaneResources(drm->fd);
-
-	if (!find_main_monitor(drm)) {
-		drm_fini(drm);
-		return NULL;
-	}
-
-	drm->refcount = 1;
-
 	version = drmGetVersion(drm->fd);
 	if (version) {
 		LOG(INFO,
@@ -479,47 +539,62 @@ drm_t* drm_scan(void)
 	return drm;
 }
 
-void drm_set(drm_t* drm_)
+bool drm_init(void)
 {
-	if (g_drm) {
-		drm_delref(g_drm);
-		g_drm = NULL;
-	}
-	g_drm = drm_;
-}
+	drm_t *drm;
+	uint32_t connector_id;
+	const char *env;
+	int i;
 
-void drm_close(void)
-{
-	if (g_drm) {
-		drm_delref(g_drm);
-		g_drm = NULL;
-	}
-}
+	drm_close();
 
-void drm_delref(drm_t* drm)
-{
+	drm = drm_scan();
 	if (!drm)
-		return;
-	if (drm->refcount) {
-		drm->refcount--;
-	} else {
-		LOG(ERROR, "Imbalanced drm_close()");
-	}
-	if (drm->refcount) {
-		return;
+		return false;
+
+	env = getenv("FRECON_SINGLE_HEAD");
+	if (env && !strcmp(env, "1")) {
+		LOG(INFO, "Single head mode.");
+		drm->single_head = true;
 	}
 
-	drm_fini(drm);
+	if (drm->single_head) {
+		connector_id = find_main_monitor(drm);
+		drm_add_output(drm, connector_id);
+	} else {
+		for (i = 0; i < drm->resources->count_connectors; i++) {
+			connector_id = drm->resources->connectors[i];
+			drm_add_output(drm, connector_id);
+		}
+	}
+
+	LOG(INFO, "Inited with %d outputs", drm->count_outputs);
+
+	g_drm = drm;
+	return true;
 }
 
-drm_t* drm_addref(void)
+/* Return true if we already has it and will keep it */
+static bool drm_got_output(drm_t *drm, uint32_t connector_id)
 {
-	if (g_drm) {
-		g_drm->refcount++;
-		return g_drm;
+	drm_for_each_output(drm, output) {
+		drmModeModeInfo mode = output->mode;
+
+		if (output->connector_id != connector_id)
+			continue;
+
+		/* Check connected and the preferred mode is unchanged */
+		if (drm_is_connected(drm, connector_id)) {
+		    if (drm_get_mode(drm, output) &&
+			!strcmp(mode.name, output->mode.name))
+			    return true;
+		}
+
+		output->mode = mode;
+		break;
 	}
 
-	return NULL;
+	return false;
 }
 
 /*
@@ -527,150 +602,103 @@ drm_t* drm_addref(void)
  */
 bool drm_rescan(void)
 {
-	drm_t* ndrm;
+	drm_t* drm = g_drm;
+	uint32_t connector_id;
+	bool changed;
+	int i;
 
-	ndrm = drm_scan();
-	if (ndrm) {
-		if (drm_equal(ndrm, g_drm)) {
-			drm_fini(ndrm);
-		} else {
-			drm_delref(g_drm);
-			g_drm = ndrm;
-			return true;
-		}
-	} else {
-		if (g_drm) {
-			drm_delref(g_drm); /* No usable monitor/drm object. */
-			g_drm = NULL;
-			return true;
-		}
-	}
-	return false;
-}
+	drmModeFreeResources(drm->resources);
 
-bool drm_valid(drm_t* drm) {
-	return drm && drm->fd >= 0 && drm->resources && drm->console_connector_id;
-}
+	drm->resources = drmModeGetResources(drm->fd);
+	if (!drm->resources)
+		goto err;
 
-static int remove_gamma_properties(drm_t* drm, uint32_t crtc_id) {
-	drmModeObjectPropertiesPtr crtc_props = NULL;
+	if (drm->single_head) {
+		connector_id = find_main_monitor(drm);
+		if (drm_got_output(drm, connector_id))
+			goto out;
 
-	crtc_props = drmModeObjectGetProperties(drm->fd,
-						crtc_id,
-						DRM_MODE_OBJECT_CRTC);
-	if (!crtc_props) {
-		LOG(ERROR, "Could not query properties for crtc %d %m.", crtc_id);
-		return -ENOENT;
+		if (drm_remove_output(drm, drm->outputs[0].connector_id))
+			changed = true;
+
+		if (drm_add_output(drm, connector_id))
+			changed = true;
+
+		goto out;
 	}
 
-	for (uint32_t i = 0; i < crtc_props->count_props; i++) {
-		drmModePropertyPtr prop;
-		prop = drmModeGetProperty(drm->fd, crtc_props->props[i]);
-		if (!prop)
+	for (i = 0; i < drm->resources->count_connectors; i++) {
+		connector_id = drm->resources->connectors[i];
+
+		if (!drm_is_connected(drm, connector_id)) {
+			if (drm_remove_output(drm, connector_id))
+				changed = true;
+			continue;
+		}
+
+		if (drm_got_output(drm, connector_id))
 			continue;
 
-		// Remove the GAMMA_LUT and DEGAMMA_LUT properties.
-		if (!strcmp(prop->name, "GAMMA_LUT") ||
-		    !strcmp(prop->name, "DEGAMMA_LUT")) {
-			// Ignore the return in case it is not supported.
-			if (drmModeObjectSetProperty(drm->fd, crtc_id,
-						     DRM_MODE_OBJECT_CRTC,
-						     crtc_props->props[i],
-						     0)) {
-				LOG(ERROR, "Unable to remove %s from crtc:%d %m", prop->name, crtc_id);
-			}
-		}
-		drmModeFreeProperty(prop);
+		drm_add_output(drm, connector_id);
+		changed = true;
 	}
-	drmModeFreeObjectProperties(crtc_props);
-	return 0;
+out:
+	if (changed)
+		LOG(INFO, "Updated with %d outputs", drm->count_outputs);
+
+	return changed;
+err:
+	drm_fini(drm);
+	g_drm = NULL;
+	return true;
 }
 
-
-int32_t drm_setmode(drm_t* drm, uint32_t fb_id)
+int32_t drm_setmode(drm_t *drm, drm_output_t *output, uint32_t fb_id,
+		    uint32_t src_w, uint32_t src_h)
 {
-	int conn;
-	int32_t ret = 0;
-	uint32_t existing_console_crtc_id = 0;
+	uint32_t dst_x, dst_y, dst_w, dst_h;
+	int32_t ret;
 
-	get_connector_path(drm, drm->console_connector_id, NULL, &existing_console_crtc_id);
+	if (!output)
+		return 0;
 
-	/* Loop through all the connectors, disable ones that are configured and set video mode on console connector. */
-	for (conn = 0; conn < drm->resources->count_connectors; conn++) {
-		uint32_t connector_id = drm->resources->connectors[conn];
+	/* Make sure that all planes and cursor are disabled on the CRTC */
+	drmModeSetCrtc(drm->fd, output->crtc_id, 0, 0, 0, NULL, 0, NULL);
 
-		if (connector_id == drm->console_connector_id) {
-			uint32_t console_crtc_id = 0;
+	if (!fb_id)
+		return 0;
 
-			if (existing_console_crtc_id)
-				console_crtc_id = existing_console_crtc_id;
-			else {
-				find_crtc_for_connector(drm, connector_id, &console_crtc_id);
+	LOG(INFO, "Displaying on output(%s)", output->name);
 
-				if (!console_crtc_id) {
-					LOG(ERROR, "Could not get console crtc for connector:%d in modeset.\n", drm->console_connector_id);
-					return -ENOENT;
-				}
-			}
-
-			ret = drmModeSetCrtc(drm->fd, console_crtc_id,
-					     fb_id,
-					     0, 0,  // x,y
-					     &drm->console_connector_id,
-					     1,  // connector_count
-					     &drm->console_mode_info); // mode
-
-			if (ret) {
-				LOG(ERROR, "Unable to set crtc:%d connector:%d %m", console_crtc_id, drm->console_connector_id);
-				return ret;
-			}
-
-			ret = drmModeSetCursor(drm->fd, console_crtc_id,
-						0, 0, 0);
-
-			if (ret)
-				LOG(ERROR, "Unable to hide cursor on crtc:%d %m.", console_crtc_id);
-
-			ret = remove_gamma_properties(drm, console_crtc_id);
-			if (ret)
-				LOG(ERROR, "Unable to remove gamma LUT properties from crtc:%d %m.", console_crtc_id);
-
-			drm_disable_non_primary_planes(drm, console_crtc_id);
-
-		} else {
-			uint32_t crtc_id = 0;
-
-			get_connector_path(drm, connector_id, NULL, &crtc_id);
-			if (!crtc_id)
-				/* This connector is not configured, skip. */
-				continue;
-
-			if (existing_console_crtc_id && existing_console_crtc_id == crtc_id)
-				/* This connector is mirroring from the same CRTC as console. It will be turned off when console is set. */
-				continue;
-
-			ret = drmModeSetCrtc(drm->fd, crtc_id, 0, // buffer_id
-					     0, 0,  // x,y
-					     NULL,  // connectors
-					     0,     // connector_count
-					     NULL); // mode
-			if (ret)
-				LOG(ERROR, "Unable to disable crtc %d: %m", crtc_id);
-		}
+	ret = drmModeSetCrtc(drm->fd, output->crtc_id, fb_id, 0, 0,
+			     &output->connector_id, 1, &output->mode);
+	if (ret) {
+		LOG(ERROR, "Unable to set crtc:%d connector:%d %m",
+		    output->crtc_id, output->connector_id);
+		return ret;
 	}
 
-	drm_clear_rmfb(drm);
-	/* LOG(INFO, "TIMING: Console switch modeset finished."); */
-	return ret;
-}
+	dst_x = dst_y = 0;
+	dst_w = output->mode.hdisplay;
+	dst_h = output->mode.vdisplay;
 
-/*
- * Delayed rmfb(). We want to keep fb at least till after next modeset
- * so our transitions are cleaner (e.g. when recreating term after exitin
- * shell). Also it keeps fb around till Chrome starts.
- */
-void drm_rmfb(drm_t* drm, uint32_t fb_id)
-{
-	drm_clear_rmfb(drm);
-	drm->delayed_rmfb_fb_id = fb_id;
+	switch(output->fill) {
+	case DRM_FILL_NONE:
+		dst_w = src_w;
+		dst_h = src_h;
+		break;
+	case DRM_FILL_FIT:
+		if (dst_w * src_h > src_w * dst_h)
+			dst_w = src_w * dst_h / src_h;
+		else
+			dst_h = dst_w * src_h / src_w;
+		break;
+	case DRM_FILL_STRETCH:
+	default:
+		break;
+	}
+
+	return drmModeSetPlane(drm->fd, output->plane_id, output->crtc_id,
+                         fb_id, 0, dst_x, dst_y, dst_w, dst_h,
+                         0, 0, src_w << 16, src_h << 16);
 }

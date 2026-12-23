@@ -290,6 +290,8 @@ int main(int argc, char* argv[])
 
 	if (command_flags.daemon) {
 		term_background(true);
+		if (command_flags.enable_vt1)
+			term_switch_to(1);
 	} else {
 		/* Create and switch to first term in interactve mode. */
 		term_switch_to(1);

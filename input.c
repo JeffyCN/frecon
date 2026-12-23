@@ -14,8 +14,6 @@
 #include <sys/select.h>
 #include <unistd.h>
 
-#include "dbus.h"
-#include "dbus_interface.h"
 #include "input.h"
 #include "keysym.h"
 #include "main.h"
@@ -173,27 +171,20 @@ static int input_special_key(struct input_key_event* ev)
 					break;
 				case KEY_F6:
 				case KEY_F7:
-					dbus_report_user_activity(USER_ACTIVITY_BRIGHTNESS_DOWN_KEY_PRESS -
-								(ev->code - KEY_F6));
 					return 1;
 				case KEY_F8:
 				case KEY_F9:
 				case KEY_F10:
 					break;
 				case KEY_BRIGHTNESSDOWN:
-					dbus_report_user_activity(USER_ACTIVITY_BRIGHTNESS_DOWN_KEY_PRESS);
 					return 1;
 				case KEY_BRIGHTNESSUP:
-					dbus_report_user_activity(USER_ACTIVITY_BRIGHTNESS_UP_KEY_PRESS);
 					return 1;
 				case KEY_MUTE:
-					dbus_report_user_activity(USER_ACTIVITY_VOLUME_MUTE_KEY_PRESS);
 					return 1;
 				case KEY_VOLUMEDOWN:
-					dbus_report_user_activity(USER_ACTIVITY_VOLUME_DOWN_KEY_PRESS);
 					return 1;
 				case KEY_VOLUMEUP:
-					dbus_report_user_activity(USER_ACTIVITY_VOLUME_MUTE_KEY_PRESS);
 					return 1;
 			}
 		}
@@ -498,7 +489,6 @@ void input_dispatch_io(fd_set* read_set, fd_set* exception_set)
 			terminal = term_get_current_terminal();
 			if (term_is_active(terminal)) {
 				// Only report user activity when the terminal is active
-				dbus_report_user_activity(USER_ACTIVITY_OTHER);
 				input_get_keysym_and_unicode(
 					event, &keysym, &unicode);
 				term_key_event(terminal,

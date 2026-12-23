@@ -104,80 +104,21 @@ unref_drm:
 	}
 }
 
-static bool parse_edid_dtd(uint8_t* dtd, drmModeModeInfo* mode,
-			   int32_t* hdisplay_size, int32_t* vdisplay_size) {
-	int32_t clock;
-	int32_t hactive, hbl, hso, hsw, hsize;
-	int32_t vactive, vbl, vso, vsw, vsize;
-
-	clock = ((int32_t)dtd[DTD_PCLK_HI] << 8) | dtd[DTD_PCLK_LO];
-	if (!clock)
-		return false;
-
-	hactive = ((int32_t)(dtd[DTD_HABL_HI] & 0xf0) << 4) + dtd[DTD_HA_LO];
-	vactive = ((int32_t)(dtd[DTD_VABL_HI] & 0xf0) << 4) + dtd[DTD_VA_LO];
-	hbl = ((int32_t)(dtd[DTD_HABL_HI] & 0x0f) << 8) + dtd[DTD_HBL_LO];
-	vbl = ((int32_t)(dtd[DTD_VABL_HI] & 0x0f) << 8) + dtd[DTD_VBL_LO];
-	hso = ((int32_t)(dtd[DTD_HVSX_HI] & 0xc0) << 2) + dtd[DTD_HSO_LO];
-	vso = ((int32_t)(dtd[DTD_HVSX_HI] & 0x0c) << 2) + (dtd[DTD_VSX_LO] >> 4);
-	hsw = ((int32_t)(dtd[DTD_HVSX_HI] & 0x30) << 4) + dtd[DTD_HSW_LO];
-	vsw = ((int32_t)(dtd[DTD_HVSX_HI] & 0x03) << 4) + (dtd[DTD_VSX_LO] & 0xf);
-	hsize = ((int32_t)(dtd[DTD_HVSIZE_HI] & 0xf0) << 4) + dtd[DTD_HSIZE_LO];
-	vsize = ((int32_t)(dtd[DTD_HVSIZE_HI] & 0x0f) << 8) + dtd[DTD_VSIZE_LO];
-
-	mode->clock = clock * 10;
-	mode->hdisplay = hactive;
-	mode->vdisplay = vactive;
-	mode->hsync_start = hactive + hso;
-	mode->vsync_start = vactive + vso;
-	mode->hsync_end = mode->hsync_start + hsw;
-	mode->vsync_end = mode->vsync_start + vsw;
-	mode->htotal = hactive + hbl;
-	mode->vtotal = vactive + vbl;
-	*hdisplay_size = hsize;
-	*vdisplay_size = vsize;
-	return true;
-}
-
-static bool parse_edid_dtd_display_size(drm_t* drm, int32_t* hsize_mm, int32_t* vsize_mm) {
-	drmModeModeInfo* mode = &drm->console_mode_info;
-
-	for (int i = 0; i < EDID_N_DTDS; i++) {
-		uint8_t* dtd = (uint8_t*)&drm->edid[EDID_DTD_BASE + i * DTD_SIZE];
-		drmModeModeInfo dtd_mode;
-		int32_t hdisplay_size, vdisplay_size;
-		if (!parse_edid_dtd(dtd, &dtd_mode, &hdisplay_size, &vdisplay_size) ||
-				mode->clock != dtd_mode.clock ||
-				mode->hdisplay != dtd_mode.hdisplay ||
-				mode->vdisplay != dtd_mode.vdisplay ||
-				mode->hsync_start != dtd_mode.hsync_start ||
-				mode->vsync_start != dtd_mode.vsync_start ||
-				mode->hsync_end != dtd_mode.hsync_end ||
-				mode->vsync_end != dtd_mode.vsync_end ||
-				mode->htotal != dtd_mode.htotal ||
-				mode->vtotal != dtd_mode.vtotal)
-			continue;
-		*hsize_mm = hdisplay_size;
-		*vsize_mm = vdisplay_size;
-		return true;
-	}
-	return false;
-}
-
 int fb_buffer_init(fb_t* fb)
 {
 	int32_t width, height, pitch = 0;
-	int32_t hsize_mm, vsize_mm;
 	int r;
 
 	/* reuse the buffer_properties if it was set before */
 	if (!fb->buffer_properties.width || !fb->buffer_properties.height ||
-		!fb->buffer_properties.pitch || !fb->buffer_properties.scaling) {
+		!fb->buffer_properties.pitch || !fb->buffer_properties.scaling ||
+		!fb->buffer_properties.rotation) {
 		/* some reasonable defaults */
 		fb->buffer_properties.width = 640;
 		fb->buffer_properties.height = 480;
 		fb->buffer_properties.pitch = 640 * 4;
 		fb->buffer_properties.scaling = 1;
+		fb->buffer_properties.rotation = DRM_MODE_ROTATE_0;
 	}
 
 	fb->drm = drm_addref();
@@ -199,43 +140,6 @@ int fb_buffer_init(fb_t* fb)
 	fb->buffer_properties.width = width;
 	fb->buffer_properties.height = height;
 	fb->buffer_properties.pitch = pitch;
-
-/*
-	for reference, since it is not available in headers right now
-	DRM_MODE_PANEL_ORIENTATION_UNKNOWN = -1,
-	DRM_MODE_PANEL_ORIENTATION_NORMAL = 0,
-	DRM_MODE_PANEL_ORIENTATION_BOTTOM_UP,
-	DRM_MODE_PANEL_ORIENTATION_LEFT_UP,
-	DRM_MODE_PANEL_ORIENTATION_RIGHT_UP,
-*/
-	switch (fb->drm->panel_orientation) {
-		case 1:
-			fb->buffer_properties.rotation = DRM_MODE_ROTATE_180;
-			break;
-		case 2:
-			fb->buffer_properties.rotation = DRM_MODE_ROTATE_270;
-			break;
-		case 3:
-			fb->buffer_properties.rotation = DRM_MODE_ROTATE_90;
-			break;
-		default:
-			fb->buffer_properties.rotation = DRM_MODE_ROTATE_0;
-	}
-
-	hsize_mm = fb->drm->console_mmWidth;
-	vsize_mm = fb->drm->console_mmHeight;
-	if (drm_read_edid(fb->drm))
-		parse_edid_dtd_display_size(fb->drm, &hsize_mm, &vsize_mm);
-
-	if (hsize_mm) {
-		int dots_per_cm = width * 10 / hsize_mm;
-		if (dots_per_cm > 133)
-			fb->buffer_properties.scaling = 4;
-		else if (dots_per_cm > 105)
-			fb->buffer_properties.scaling = 3;
-		else if (dots_per_cm > 67)
-			fb->buffer_properties.scaling = 2;
-	}
 
 	return 0;
 }

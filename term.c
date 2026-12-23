@@ -15,10 +15,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "dbus.h"
 #include "fb.h"
 #include "font.h"
-#include "image.h"
 #include "input.h"
 #include "main.h"
 #include "shl_pty.h"
@@ -171,223 +169,6 @@ static void term_write_cb(struct tsm_vte* vte, const char* u8, size_t len,
 	shl_pty_dispatch(term->pty);
 }
 
-static void term_esc_show_image(terminal_t* terminal, char* params)
-{
-	char* tok;
-	image_t* image;
-	int status;
-
-	image = image_create();
-	if (!image) {
-		LOG(ERROR, "Out of memory when creating an image.\n");
-		return;
-	}
-	for (tok = strtok(params, ";"); tok; tok = strtok(NULL, ";")) {
-		if (strncmp("file=", tok, 5) == 0) {
-			image_set_filename(image, tok + 5);
-		} else if (strncmp("location=", tok, 9) == 0) {
-			uint32_t x, y;
-			if (sscanf(tok + 9, "%u,%u", &x, &y) != 2) {
-				LOG(ERROR, "Error parsing image location.\n");
-				goto done;
-			}
-			image_set_location(image, x, y);
-		} else if (strncmp("offset=", tok, 7) == 0) {
-			int32_t x, y;
-			if (sscanf(tok + 7, "%d,%d", &x, &y) != 2) {
-				LOG(ERROR, "Error parsing image offset.\n");
-				goto done;
-			}
-			image_set_offset(image, x, y);
-		} else if (strncmp("scale=", tok, 6) == 0) {
-			uint32_t s;
-			if (sscanf(tok + 6, "%u", &s) != 1) {
-				LOG(ERROR, "Error parsing image scale.\n");
-				goto done;
-			}
-			if (s == 0)
-				s = image_get_auto_scale(term_getfb(terminal));
-			image_set_scale(image, s);
-		}
-	}
-
-	status = image_load_image_from_file(image);
-	if (status != 0) {
-		LOG(WARNING, "Term ESC image_load_image_from_file %s failed: %d:%s.",
-	        image_get_filename(image), status, strerror(status));
-	} else {
-		term_show_image(terminal, image);
-	}
-done:
-	image_destroy(image);
-}
-
-static void term_esc_draw_box(terminal_t* terminal, char* params)
-{
-	char* tok;
-	uint32_t color = 0;
-	uint32_t w = 1;
-	uint32_t h = 1;
-	uint32_t locx, locy;
-	bool use_location = false;
-	int32_t offx, offy;
-	bool use_offset = false;
-	uint32_t scale = 1;
-	fb_stepper_t s;
-	int32_t startx, starty;
-
-	for (tok = strtok(params, ";"); tok; tok = strtok(NULL, ";")) {
-		if (strncmp("color=", tok, 6) == 0) {
-			color = strtoul(tok + 6, NULL, 0);
-		} else if (strncmp("size=", tok, 5) == 0) {
-			if (sscanf(tok + 5, "%u,%u", &w, &h) != 2) {
-				LOG(ERROR, "Error parsing box size.\n");
-				goto done;
-			}
-		} else if (strncmp("location=", tok, 9) == 0) {
-			if (sscanf(tok + 9, "%u,%u", &locx, &locy) != 2) {
-				LOG(ERROR, "Error parsing box location.\n");
-				goto done;
-			}
-			use_location = true;
-		} else if (strncmp("offset=", tok, 7) == 0) {
-			if (sscanf(tok + 7, "%d,%d", &offx, &offy) != 2) {
-				LOG(ERROR, "Error parsing box offset.\n");
-				goto done;
-			}
-			use_offset = true;
-		} else if (strncmp("scale=", tok, 6) == 0) {
-			if (sscanf(tok + 6, "%u", &scale) != 1) {
-				LOG(ERROR, "Error parsing box scale.\n");
-				goto done;
-			}
-			if (scale == 0)
-				scale = image_get_auto_scale(term_getfb(terminal));
-		}
-	}
-
-	w *= scale;
-	h *= scale;
-	offx *= scale;
-	offy *= scale;
-
-	if (!fb_lock(terminal->fb))
-		goto done;
-
-	if (use_offset && use_location) {
-		LOG(WARNING, "Box offset and location set, using location.");
-		use_offset = false;
-	}
-
-	if (use_location) {
-		startx = locx;
-		starty = locy;
-	} else {
-		startx = (fb_getwidth(terminal->fb) - w)/2;
-		starty = (fb_getheight(terminal->fb) - h)/2;
-	}
-
-	if (use_offset) {
-		startx += offx;
-		starty += offy;
-	}
-
-	if (!fb_stepper_init(&s, terminal->fb, startx, starty, w, h))
-		goto done_fb;
-
-	do {
-		do {
-		} while (fb_stepper_step_x(&s, color));
-	} while (fb_stepper_step_y(&s));
-
-done_fb:
-	fb_unlock(terminal->fb);
-done:
-	;
-}
-
-static void term_esc_input(terminal_t* terminal, char* params)
-{
-	if (strcmp(params, "1") == 0 ||
-	    strcasecmp(params, "on") == 0 ||
-	    strcasecmp(params, "true") == 0)
-		term_input_enable(terminal, true);
-	else if (strcmp(params, "0") == 0 ||
-		 strcasecmp(params, "off") == 0 ||
-		 strcasecmp(params, "false") == 0)
-		term_input_enable(terminal, false);
-	else
-		LOG(ERROR, "Invalid parameter for input escape.\n");
-}
-
-static void term_esc_switchvt(terminal_t* terminal, char* params)
-{
-	uint32_t vt = (uint32_t)strtoul(params, NULL, 0);
-	if (vt >= term_num_terminals || vt >= TERM_MAX_TERMINALS) {
-		LOG(ERROR, "Invalid parameter for switchvt escape.");
-		return;
-	}
-	term_switch_to(vt);
-}
-
-static void term_esc_drmdropmaster(terminal_t* terminal, char* params)
-{
-	term_background(true);
-}
-
-/*
- * Assume all one or two digit sequences followed by ; are xterm OSC escapes.
- */
-static bool is_xterm_osc(char *osc)
-{
-	if (isdigit(osc[0])) {
-		if (osc[1] == ';')
-			return true;
-		if (isdigit(osc[1]) && osc[2] == ';')
-			return true;
-	}
-	return false;
-}
-
-static void term_osc_cb(struct tsm_vte *vte, const char *osc_string,
-			size_t osc_len, void *data)
-{
-	terminal_t* terminal = (terminal_t*)data;
-	size_t i;
-	char *osc;
-
-	for (i = 0; i < osc_len; i++)
-		if (osc_string[i] >= 128)
-			return; /* we only want to deal with ASCII */
-
-	osc = malloc(osc_len + 1);
-	if (!osc) {
-		LOG(WARNING, "Out of memory when processing OSC.\n");
-		return;
-	}
-
-	for (i = 0; i < osc_len; i++)
-		osc[i] = (char)osc_string[i];
-	osc[i] = '\0';
-
-	if (strncmp(osc, "image:", 6) == 0)
-		term_esc_show_image(terminal, osc + 6);
-	else if (strncmp(osc, "box:", 4) == 0)
-		term_esc_draw_box(terminal, osc + 4);
-	else if (strncmp(osc, "input:", 6) == 0)
-		term_esc_input(terminal, osc + 6);
-	else if (strncmp(osc, "switchvt:", 9) == 0)
-		term_esc_switchvt(terminal, osc + 9);
-	else if (strncmp(osc, "drmdropmaster", 13) == 0)
-		term_esc_drmdropmaster(terminal, osc + 13);
-	else if (is_xterm_osc(osc))
-		; /* Ignore it. */
-	else
-		LOG(WARNING, "Unknown OSC escape sequence \"%s\", ignoring.", osc);
-
-	free(osc);
-}
-
 #ifdef __clang__
 __attribute__((__format__ (__printf__, 7, 0)))
 #endif
@@ -450,9 +231,6 @@ static bool term_is_interactive(unsigned int vt)
 {
 	if (command_flags.no_login)
 		return false;
-
-	if (vt == TERM_SPLASH_TERMINAL)
-		return command_flags.enable_vt1;
 
 	return true;
 }
@@ -554,9 +332,6 @@ terminal_t* term_init(unsigned vt, int pts_fd)
 		term_close(new_terminal);
 		return NULL;
 	}
-
-	if (command_flags.enable_osc)
-		tsm_vte_set_osc_cb(new_terminal->term->vte, term_osc_cb, (void *)new_terminal);
 
 	new_terminal->term->pty_bridge = shl_pty_bridge_new();
 	if (new_terminal->term->pty_bridge < 0) {
@@ -762,11 +537,6 @@ void term_set_background(terminal_t* terminal, uint32_t bg)
 	terminal->background_valid = true;
 }
 
-int term_show_image(terminal_t* terminal, image_t* image)
-{
-	return image_show(image, terminal->fb);
-}
-
 void term_write_message(terminal_t* terminal, char* message)
 {
 	FILE* fp;
@@ -793,35 +563,11 @@ void term_set_terminal(int num, terminal_t* terminal)
 	terminals[num] = terminal;
 }
 
-int term_create_splash_term(int pts_fd)
-{
-	terminal_t* terminal = term_init(TERM_SPLASH_TERMINAL, pts_fd);
-	if (!terminal) {
-		LOG(ERROR, "Could not create splash term.");
-		return -1;
-	}
-	term_set_terminal(TERM_SPLASH_TERMINAL, terminal);
-
-	return 0;
-}
-
-void term_destroy_splash_term(void)
-{
-	terminal_t *terminal;
-	if (command_flags.enable_vt1) {
-		return;
-	}
-	terminal = term_get_terminal(TERM_SPLASH_TERMINAL);
-	term_set_terminal(TERM_SPLASH_TERMINAL, NULL);
-	term_close(terminal);
-}
-
 void term_update_current_link(void)
 {
 	char path[32];
 	unlink(FRECON_CURRENT_VT);
-	if (TERM_SPLASH_TERMINAL != current_terminal ||
-	    command_flags.enable_vt1) {
+	if (command_flags.enable_vt1) {
 		snprintf(path, sizeof(path), FRECON_VT_PATH, current_terminal);
 		if (symlink(path, FRECON_CURRENT_VT) < 0)
 			LOG(ERROR, "set_current: failed to create current symlink.");
@@ -893,17 +639,6 @@ int term_switch_to(unsigned int vt)
 	terminal = term_get_current_terminal();
 	if (term_is_active(terminal))
 		term_deactivate(terminal);
-
-	/* Always background the splash terminal, so Chrome can become DRM
-	 * master. */
-	if (vt == TERM_SPLASH_TERMINAL
-	    && !command_flags.enable_vt1) {
-		term_set_current(vt);
-                /* Returning to Chrome. Splash screen animation may be still
-                 * running in background. */
-		term_background(true);
-		return vt;
-	}
 
 	term_foreground();
 
@@ -1009,8 +744,7 @@ void term_zoom(bool zoom_in)
  */
 void term_background(bool onetry)
 {
-        terminal_t* terminal = term_get_current_terminal();
-	int retry = onetry ? 1 : 5;
+	terminal_t* terminal = term_get_current_terminal();
 	if (in_background)
 		return;
 	in_background = true;
@@ -1021,39 +755,17 @@ void term_background(bool onetry)
 		term_deactivate(terminal);
 
 	drm_dropmaster(NULL);
-
-	if (!dbus_is_initialized()) {
-		LOG(WARNING, "Unable to send display ownership DBus message to "
-                	"Chrome DisplayService: DBus not initialized");
-		return;
-	}
-
-	while (!dbus_take_display_ownership() && retry--) {
-		if (onetry)
-			break;
-		LOG(ERROR, "Chrome failed to take display ownership. %s",
-		    retry ? "Trying again." : "Giving up, Chrome is probably dead.");
-		if (retry > 0)
-			usleep(500 * 1000);
-	}
 }
 
 void term_foreground(void)
 {
 	int ret;
-	int retry = 5;
 
 	if (!in_background)
 		return;
 	in_background = false;
 
 	/* LOG(INFO, "TIMING: Console switch time start."); */ /* Keep around for timing it in the future. */
-	while (!dbus_release_display_ownership() && retry--) {
-		LOG(ERROR, "Chrome did not release master. %s",
-		    retry ? "Trying again." : "Frecon will steal master.");
-		if (retry > 0)
-			usleep(500 * 1000);
-	}
 
 	/* LOG(INFO, "TIMING: Console switch setmaster."); */
 	ret = drm_setmaster(NULL);

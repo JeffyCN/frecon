@@ -8,10 +8,8 @@
 #define TERM_H
 
 #include "fb.h"
-#include "image.h"
 
 #define TERM_MAX_TERMINALS    12
-#define TERM_SPLASH_TERMINAL  0
 #define TERM_FIRST_STD_VT     1
 
 #define FRECON_VT_PATH FRECON_RUN_DIR "/vt%u"
@@ -49,13 +47,10 @@ void term_deactivate(terminal_t* terminal);
 void term_add_fds(terminal_t* terminal, fd_set* read_set, fd_set* exception_set, int* maxfd);
 const char* term_get_ptsname(terminal_t* terminal);
 void term_set_background(terminal_t* term, uint32_t bg);
-int term_show_image(terminal_t* terminal, image_t* image);
 void term_write_message(terminal_t* terminal, char* message);
 fb_t* term_getfb(terminal_t* terminal);
 terminal_t* term_get_terminal(int num);
 void term_set_terminal(int num, terminal_t* terminal);
-int term_create_splash_term(int pts_fd);
-void term_destroy_splash_term(void);
 void term_update_current_link(void);
 void term_set_current(uint32_t t);
 uint32_t term_get_current(void);

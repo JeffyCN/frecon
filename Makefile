@@ -4,19 +4,9 @@
 
 include common.mk
 
-FRECON_LITE ?= 0
-
-PC_DEPS = libdrm libpng libtsm
-ifeq ($(FRECON_LITE),1)
-FRECON_OBJECTS = $(filter-out %_full.o,$(C_OBJECTS))
-CPPFLAGS += -DFRECON_LITE=1
-TARGET ?= frecon-lite
-else
-FRECON_OBJECTS = $(filter-out %_lite.o,$(C_OBJECTS))
-PC_DEPS += dbus-1 libudev
-CPPFLAGS += -DFRECON_LITE=0
+PC_DEPS = libdrm libtsm
+PC_DEPS += libudev
 TARGET ?= frecon
-endif
 
 PC_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(PC_DEPS))
 PC_LIBS := $(shell $(PKG_CONFIG) --libs $(PC_DEPS))
@@ -32,7 +22,7 @@ $(OUT)glyphs.h: $(SRC)/font_to_c.py $(SRC)/ter-u16n.bdf
 
 font.o.depends: $(OUT)glyphs.h
 
-CC_BINARY($(TARGET)): $(FRECON_OBJECTS)
+CC_BINARY($(TARGET)): $(C_OBJECTS)
 
 all: CC_BINARY($(TARGET))
 

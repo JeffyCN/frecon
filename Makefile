@@ -4,6 +4,12 @@
 
 include common.mk
 
+USE_GETTY ?= 1
+
+ifeq ($(USE_GETTY),1)
+CPPFLAGS += -DUSE_GETTY=1
+endif
+
 PC_DEPS = libdrm libtsm
 PC_DEPS += libudev
 TARGET ?= frecon

@@ -48,14 +48,23 @@ struct _terminal_t {
 	char** exec;
 };
 
-
-static char* interactive_cmd_line[] = {
-	"/sbin/agetty",
+#ifdef USE_GETTY
+static char* interactive_cmd_line[] =
+{
+	"/sbin/getty",
 	"-",
 	"9600",
 	"xterm",
 	NULL
 };
+#else
+static char* interactive_cmd_line[] =
+{
+	"/bin/sh",
+	"-il",
+	NULL
+};
+#endif
 
 static bool in_background = false;
 static bool hotplug_occured = false;

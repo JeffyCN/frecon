@@ -133,6 +133,8 @@ class BdfState(object):
     self.patterns = [
         (re.compile(r'FONTBOUNDINGBOX +(\d+) +(\d+) +([+-]?\d+) +([+-]?\d+)$'),
          self.HandleFONTBOUNDINGBOX),
+        (re.compile(r'BBX +(\d+) +(\d+) +([+-]?\d+) +([+-]?\d+)$'),
+         self.HandleBBX),
         (re.compile(r'ENCODING +(\d+)$'), self.HandleENCODING),
         (re.compile(r'BITMAP$'), self.HandleBITMAP),
         (re.compile(r'ENDCHAR$'), self.HandleENDCHAR),
@@ -162,6 +164,12 @@ class BdfState(object):
     """Constructs a GlyphSet with the given bitmap size."""
     self.out_glyph_set = GlyphSet(int(match.group(1)), int(match.group(2)))
 
+  def HandleBBX(self, match):
+    """Guess base width from bounding box."""
+    width = int(match.group(1))
+    if width > 0 and width < self.out_glyph_set.width:
+      self.out_glyph_set.width = width
+
   def HandleENCODING(self, match):
     """Remembers the code point for a later call to AddGlyph"""
     self.current_code_point = int(match.group(1))
@@ -175,12 +183,13 @@ class BdfState(object):
     """Adds data to the bitmap data."""
     row = match.group(0)
     for c_idx in range(len(row) // 2):
+      glyph_data_idx = self.current_glyph_data_index + c_idx
       c = row[c_idx * 2:(c_idx + 1) * 2]
       if self.current_glyph_data_index >= len(self.current_glyph_data):
         raise Exception('too much glyph data, expected %s' %
                         len(self.current_glyph_data))
-      self.current_glyph_data[self.current_glyph_data_index] = int(c, base=16)
-      self.current_glyph_data_index += 1
+      self.current_glyph_data[glyph_data_idx] = int(c, base=16)
+    self.current_glyph_data_index += self.out_glyph_set.bytes_per_row
 
   def HandleENDCHAR(self, _match):
     """Uses the most recent glyph data and adds it to the GlyphSet"""

@@ -130,7 +130,7 @@ static int term_draw_cell(struct tsm_screen* screen, uint64_t id,
 	}
 
 	if (len)
-		font_render(terminal->fb, posx, posy, *ch,
+		font_render(terminal->fb, cwidth, posx, posy, *ch,
 					front_color, back_color);
 	else
 		font_fillchar(terminal->fb, posx, posy,

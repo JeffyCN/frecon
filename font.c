@@ -29,7 +29,7 @@ static void set_bit(uint8_t* buffer, int bit_offset)
 
 static uint8_t glyph_pixel(const uint8_t* glyph, int x, int y)
 {
-	if (x < 0 || x >= GLYPH_WIDTH || y < 0 || y >= GLYPH_HEIGHT)
+	if (x < 0 || x >= GLYPH_BYTES_PER_ROW * 8 || y < 0 || y >= GLYPH_HEIGHT)
 		return 0;
 	return get_bit(&glyph[y * GLYPH_BYTES_PER_ROW], x);
 }
@@ -111,7 +111,7 @@ static uint8_t scale_pixel(uint32_t neighbors, int sx, int sy, int scaling)
 static void scale_glyph(uint8_t* dst, const uint8_t* src, int scaling)
 {
 	for (int y = 0; y < GLYPH_HEIGHT; y++) {
-		for (int x = 0; x < GLYPH_WIDTH; x++) {
+		for (int x = 0; x < GLYPH_BYTES_PER_ROW * 8; x++) {
 			uint32_t neighbors = 0;
 			for (int dy = -1; dy <= 1; dy++) {
 				for (int dx = -1; dx <= 1; dx++) {
@@ -201,12 +201,13 @@ void font_fillchar(fb_t *fb, int dst_char_x, int dst_char_y,
 	} while (fb_stepper_step_y(&s));
 }
 
-void font_render(fb_t *fb, int dst_char_x, int dst_char_y,
+void font_render(fb_t *fb, uint32_t cwidth, int dst_char_x, int dst_char_y,
 		 uint32_t ch, uint32_t front_color,
 		 uint32_t back_color)
 {
 	int32_t glyph_index = code_point_to_glyph_index(ch);
 	fb_stepper_t s;
+	uint32_t width;
 
 	if (glyph_index < 0) {
 		glyph_index = code_point_to_glyph_index(
@@ -216,11 +217,13 @@ void font_render(fb_t *fb, int dst_char_x, int dst_char_y,
 		}
 	}
 
+	width = MIN(GLYPH_BYTES_PER_ROW * 8, GLYPH_WIDTH * cwidth);
+
 	fb_stepper_init(&s,
 			fb,
 			dst_char_x * GLYPH_WIDTH * font_scaling,
 			dst_char_y * GLYPH_HEIGHT * font_scaling,
-			GLYPH_WIDTH * font_scaling,
+			width * font_scaling,
 			GLYPH_HEIGHT * font_scaling);
 
 	const uint8_t* glyph;

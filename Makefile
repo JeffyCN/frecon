@@ -5,9 +5,16 @@
 include common.mk
 
 USE_GETTY ?= 1
+USE_UNIFONT ?= 0
 
 ifeq ($(USE_GETTY),1)
 CPPFLAGS += -DUSE_GETTY=1
+endif
+
+ifeq ($(USE_UNIFONT),1)
+FONT = unifont.bdf
+else
+FONT = ter-u16n.bdf
 endif
 
 PC_DEPS = libdrm libtsm
@@ -23,8 +30,8 @@ CFLAGS += -Wall -Wsign-compare -Wpointer-arith -Wcast-qual -Wcast-align
 CPPFLAGS += $(PC_CFLAGS) -I$(OUT)
 LDLIBS += $(PC_LIBS)
 
-$(OUT)glyphs.h: $(SRC)/font_to_c.py $(SRC)/ter-u16n.bdf
-	$(SRC)/font_to_c $(SRC)/ter-u16n.bdf $(OUT)glyphs.h
+$(OUT)glyphs.h: $(SRC)/font_to_c.py $(SRC)/$(FONT)
+	$(SRC)/font_to_c $(SRC)/$(FONT) $(OUT)glyphs.h
 
 font.o.depends: $(OUT)glyphs.h
 

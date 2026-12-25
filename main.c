@@ -66,7 +66,7 @@ static void usage(int status)
 {
 	FILE *out = status ? stderr : stdout;
 
-	static_assert(ARRAY_SIZE(command_help) == ARRAY_SIZE(command_options) - 1,
+	_Static_assert(ARRAY_SIZE(command_help) == ARRAY_SIZE(command_options) - 1,
 		"The help & option arrays need resyncing");
 
 	fprintf(out,
